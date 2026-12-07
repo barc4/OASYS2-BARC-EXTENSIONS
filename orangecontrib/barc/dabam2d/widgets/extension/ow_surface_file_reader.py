@@ -55,6 +55,7 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         super().__init__()
         self._loaded_surface = None
         self._adjusted_surface = None
+        self._slopes_ready = False
 
         self.controlArea.setMinimumWidth(self.CONTROL_AREA_WIDTH - 40)
         # Reserve space on the sidebar container too. Otherwise Qt can
@@ -111,18 +112,26 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         gui.rubber(self.controlArea)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
-        self._image_tab = oasysgui.createTabPage(self._tabs, "Image")
-        self._image = Plot2D()
-        self._image.setDefaultColormap(Colormap(name="temperature"))
-        self._image.setKeepDataAspectRatio(False)
-        self._image.getMaskAction().setVisible(False)
-        self._image.getRoiAction().setVisible(False)
-        self._image_tab.layout().addWidget(self._image)
+        self._image_tab, self._image = self._preview_tab("Image")
+        self._x_slope_tab, self._x_slope = self._preview_tab("X slope (dz/dx)")
+        self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
+        for plot in (self._x_slope, self._y_slope):
+            plot.getColorBarWidget().setVisible(True)
 
         script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
         script_tab.layout().addWidget(self._script)
+        self._tabs.currentChanged.connect(self._update_slope_previews)
         self._input_changed()
+
+    def _preview_tab(self, label):
+        tab = oasysgui.createTabPage(self._tabs, label)
+        plot = Plot2D()
+        plot.setKeepDataAspectRatio(True)
+        plot.getMaskAction().setVisible(False)
+        plot.getRoiAction().setVisible(False)
+        tab.layout().addWidget(plot)
+        return tab, plot
 
     @staticmethod
     def _form(parent):
@@ -165,23 +174,33 @@ class OWDabam2DSurfaceFileReader(OWWidget):
 
     def _adjustments_changed(self):
         self._adjusted_surface = None
+        self._slopes_ready = False
         self._radius_edit.setEnabled(self.fill_nans)
         self._rotation_edit.setEnabled(self.rotate)
         self._update_script()
-        self._image.clear()
+        for plot in (self._image, self._x_slope, self._y_slope):
+            plot.clear()
+            plot.setGraphTitle("")
         if self._loaded_surface is None:
             self._summary.setText("No surface loaded")
             self._set_preview_actions(False)
             return
 
         try:
-            self._draw_image(self._current_surface())
+            surface = self._current_surface()
+            height = surface["z"]
+            vmin, vmax = _three_sigma_limits(height)
+            self._draw_map(
+                self._image, surface["x"], surface["y"], height, "Height [m]",
+                colormap=Colormap(name="temperature", vmin=vmin, vmax=vmax),
+            )
         except Exception as error:
             self._summary.setText("Preview unavailable")
             self._set_preview_actions(False)
             self._show_error(error)
         else:
             self._set_preview_actions(True)
+            self._update_slope_previews()
 
     def _set_preview_actions(self, enabled):
         self._render_button.setEnabled(enabled)
@@ -223,8 +242,8 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         )
 
     def load_surface(self):
-        self._load_surface()
         self._tabs.setCurrentWidget(self._image_tab)
+        self._load_surface()
 
     def _load_surface(self):
         self._input_changed()
@@ -281,24 +300,45 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         except Exception as error:
             self._show_error(error)
 
-    def _draw_image(self, surface):
-        x, y, z = (surface[key] for key in ("x", "y", "z"))
+    def _update_slope_previews(self):
+        if (self._slopes_ready or self._adjusted_surface is None
+                or self._tabs.currentWidget() not in (self._x_slope_tab, self._y_slope_tab)):
+            return
+        try:
+            surface = processing.surface_gradients(self._adjusted_surface)
+        except ValueError as error:
+            for plot in (self._x_slope, self._y_slope):
+                plot.setGraphTitle(str(error))
+            return
+
+        x_slope, y_slope = (surface[key] * 1e6 for key in ("dzdx", "dzdy"))
+        vmin, vmax = _three_sigma_limits(x_slope, y_slope)
+        for plot, values, title in (
+            (self._x_slope, x_slope, "X slope [µrad]"),
+            (self._y_slope, y_slope, "Y slope [µrad]"),
+        ):
+            colormap = Colormap(name="RdBu_r", vmin=vmin, vmax=vmax)
+            self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
+        self._slopes_ready = True
+
+    @staticmethod
+    def _draw_map(plot, x, y, values, title, *, colormap=None):
         # A silx image has a constant pitch on each axis. Keep the native
         # scatter view for surfaces with nonuniform or singleton axes.
         if _regular_image_axis(x) and _regular_image_axis(y):
             dx = (x[-1] - x[0]) / (x.size - 1)
             dy = (y[-1] - y[0]) / (y.size - 1)
-            self._image.addImage(
-                z, origin=(x[0] - dx / 2, y[0] - dy / 2), scale=(dx, dy),
-                legend="Height",
+            plot.addImage(
+                values, origin=(x[0] - dx / 2, y[0] - dy / 2), scale=(dx, dy),
+                legend=title.split(" [", 1)[0], colormap=colormap,
             )
         else:
             xx, yy = numpy.meshgrid(x, y, copy=False)
-            self._image.addScatter(xx.ravel(), yy.ravel(), z.ravel(), legend="Height")
-        self._image.setGraphXLabel("X [m]")
-        self._image.setGraphYLabel("Y [m]")
-        self._image.setGraphTitle("Height [m]")
-        self._image.resetZoom()
+            plot.addScatter(xx.ravel(), yy.ravel(), values.ravel(), legend=title.split(" [", 1)[0], colormap=colormap)
+        plot.setGraphXLabel("X [m]")
+        plot.setGraphYLabel("Y [m]")
+        plot.setGraphTitle(title)
+        plot.resetZoom()
 
     def _select_output(self):
         start = self.output_path
@@ -357,6 +397,17 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         QMessageBox.critical(self, "DABAM2D", str(error))
         if self.IS_DEVELOP:
             raise error
+
+
+def _three_sigma_limits(*maps):
+    samples = numpy.concatenate([values[numpy.isfinite(values)] for values in maps])
+    if not samples.size:
+        return None, None
+    mean = samples.mean()
+    spread = 3 * samples.std()
+    if mean - spread == mean + spread:
+        return None, None
+    return mean - spread, mean + spread
 
 
 def _regular_image_axis(axis):
