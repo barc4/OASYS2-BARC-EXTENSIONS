@@ -47,7 +47,7 @@ class SurfaceFittingTests(unittest.TestCase):
         self.assertEqual(format_height_statistics(values), "PV 2 nm · PV99–1 1.96 nm · RMS 1 nm")
         self.assertEqual(format_height_statistics(np.full((2, 2), np.nan)), "PV — · PV99–1 — · RMS —")
 
-    def test_script_replays_the_saved_grid_and_selected_export(self):
+    def test_script_uses_the_standard_reader_and_replays_selected_export(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "upstream.h5"
             output = Path(directory) / "residual.h5"
@@ -55,7 +55,7 @@ class SurfaceFittingTests(unittest.TestCase):
             z = (x[None, :] + y[:, None]) * 1e-9
             z[2, 3] = np.nan
             io.write_height_profile(source, {"x": x, "y": y, "z": z})
-            profile = read_saved_surface(source)
+            profile = io.read_height_profile(source)
             function = "fit_polynomial"
             arguments = {"basis": "zernike_circular", "modes": [1, 2, 3]}
             _, residual = fit_surfaces(profile, function, arguments)
@@ -67,8 +67,8 @@ class SurfaceFittingTests(unittest.TestCase):
                 plot.return_value = None, Mock()
                 exec(compile(script, "<widget replay>", "exec"), {})
             replay = read_saved_surface(output)
-            np.testing.assert_array_equal(replay["x"], x)
-            np.testing.assert_array_equal(replay["y"], y)
+            np.testing.assert_array_equal(replay["x"], profile["x"])
+            np.testing.assert_array_equal(replay["y"], profile["y"])
             np.testing.assert_allclose(replay["z"], expected)
             self.assertEqual(plot.call_count, 3)
             coefficients.assert_called_once()

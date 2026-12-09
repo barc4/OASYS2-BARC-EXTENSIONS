@@ -158,7 +158,10 @@ class OWDabam2DSurfaceFileReader(OWWidget):
     def _select_input(self):
         path = oasysgui.selectFileFromDialog(
             self, self.file_path, "Select Metrology File",
-            file_extension_filter="Metrology Files (*.h5 *.hdf5 *.hdf *.dat *.datx *.xyz *.txt);;All Files (*)",
+            file_extension_filter=(
+                "Metrology Files (*.h5 *.hdf5 *.hdf *.dat *.datx *.xyz *.txt "
+                "*.opd *.opdx *.OPD *.OPDX);;All Files (*)"
+            ),
         )
         if path != self.file_path:
             self.file_path = path

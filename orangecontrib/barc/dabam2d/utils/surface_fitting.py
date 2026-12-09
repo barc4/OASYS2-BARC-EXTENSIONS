@@ -54,17 +54,14 @@ def fit_statistics(profile, fit, residual):
 
 def fitting_script(source, function, arguments, selected, output, fill_nan):
     if source is None:
-        return "# A standalone replay requires the upstream saved HDF5 file.\n"
+        return "# A standalone replay requires the upstream saved surface file.\n"
 
     parameters = "".join(f", {key}={value!r}" for key, value in arguments.items())
     lines = [
-        "import h5py",
         "import numpy as np",
         "from dabam2d import fitting, io, viz",
         "",
-        f"with h5py.File({str(source)!r}, 'r') as file:",
-        "    group = file['surface_file']",
-        "    profile = {key.lower(): group[key][()] for key in 'XYZ'}",
+        f"profile = io.read_height_profile({str(source)!r}, axes_scale=1.0, height_scale=1.0)",
         "",
         f"fit = fitting.{function}(profile{parameters})",
         "residual_z = profile['z'] - np.where(np.isfinite(fit['z']), fit['z'], 0.0)",
