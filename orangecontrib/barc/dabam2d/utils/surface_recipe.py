@@ -64,9 +64,10 @@ class SurfaceRecipe:
 class Dabam2DSurfaceData(OasysSurfaceData):
     """OASYS-compatible surface with the widget operations that produced it."""
 
-    def __init__(self, *, recipe, **surface_data):
+    def __init__(self, *, recipe, meta=None, **surface_data):
         super().__init__(**surface_data)
         self.recipe = recipe
+        self.meta = meta
 
 
 @dataclass(frozen=True)

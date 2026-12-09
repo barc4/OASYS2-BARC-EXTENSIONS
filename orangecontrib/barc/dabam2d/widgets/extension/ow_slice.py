@@ -19,6 +19,7 @@ from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_recipe import HeightCutData, Operation, SurfaceRecipe
+from ...utils.surface_statistics import format_height_statistics
 
 
 class OWDabam2DSlice(OWWidget):
@@ -123,7 +124,10 @@ class OWDabam2DSlice(OWWidget):
         self._plot.setGraphYLabel("Height [m]")
         self._plot.setGraphTitle(f"Cut at {fixed_axis} = {position:g} m")
         self._plot.resetZoom()
-        self._status.setText(f"{cut['axis'].size} samples · {numpy.isnan(cut['profile']).sum()} NaNs")
+        profile = cut["profile"]
+        self._status.setText(
+            f"{profile.size} samples · {numpy.isnan(profile).sum()} NaNs\n{format_height_statistics(profile)}"
+        )
 
         recipe = self._recipe.append(
             Operation("slice_surface", (("direction", direction), ("position", position)), result="cut")

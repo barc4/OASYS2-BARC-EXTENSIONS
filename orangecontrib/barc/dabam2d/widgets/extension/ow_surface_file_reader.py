@@ -21,6 +21,7 @@ from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_recipe import Dabam2DSurfaceData, Operation, SurfaceRecipe
+from ...utils.surface_statistics import format_height_statistics
 
 
 class OWDabam2DSurfaceFileReader(OWWidget):
@@ -108,6 +109,7 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         self._save_button = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
 
         self._summary = QLabel("No surface loaded", self.controlArea)
+        self._summary.setWordWrap(True)
         self.controlArea.layout().addWidget(self._summary)
         gui.rubber(self.controlArea)
 
@@ -269,9 +271,11 @@ class OWDabam2DSurfaceFileReader(OWWidget):
                 surface = operation(surface, **arguments)
             self._adjusted_surface = surface
 
-        z = self._adjusted_surface["z"]
-        ny, nx = z.shape
-        self._summary.setText(f"{nx} × {ny} samples · {numpy.isnan(z).sum()} NaNs")
+            z = surface["z"]
+            ny, nx = z.shape
+            self._summary.setText(
+                f"{nx} × {ny} samples · {numpy.isnan(z).sum()} NaNs\n{format_height_statistics(z)}"
+            )
         return self._adjusted_surface
 
     def render_surface(self):
