@@ -6,10 +6,12 @@ Uicons by FLATICON - https://www.flaticon.com/uicons
 
 <a href="https://www.flaticon.com/free-icons/measure" title="measure icons">Measure icons created by Smashicons - Flaticon</a>
 
-<a href="https://www.flaticon.com/free-icons/terrain" title="Terrain icons">Terrain icons created by Karyative - Flaticon</a>
+<a href="https://www.flaticon.com/free-icons/terrain" title="terrain icons">Terrain icons created by Karyative - Flaticon</a>
 
 <a href="https://www.flaticon.com/free-icons/slice" title="slice icons">Slice icons created by Roundicons Premium - Flaticon</a>
 
 <a href="https://www.flaticon.com/free-icons/combine" title="combine icons">Combine icons created by Paul J. - Flaticon</a>
 
-<a href="https://www.flaticon.com/free-icons/osciloscope" title="osciloscope icons">Osciloscope icons created by Mohamed Mbarki - Flaticon</a>
+<a href="https://www.flaticon.com/free-icons/oscilloscope" title="oscilloscope icons">Oscilloscope icons created by Flat Icons - Flaticon</a>
+
+<a href="https://www.flaticon.com/free-icons/food-and-restaurant" title="food-and-restaurant icons">Food-and-restaurant icons created by Magnific - Flaticon</a>

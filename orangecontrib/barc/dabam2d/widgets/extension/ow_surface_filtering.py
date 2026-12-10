@@ -35,7 +35,7 @@ class OWDabam2DSurfaceFiltering(OWWidget):
     name = "Surface Filtering"
     id = "barc_dabam2d_surface_filtering"
     description = "Analyze spatial frequencies and send a low-pass or high-pass surface"
-    icon = "icons/cardiac.png"
+    icon = "icons/oscilloscope.png"
     priority = 1.6
     keywords = ["dabam2d", "surface", "filter", "spectrum", "psd", "frequency"]
 
