@@ -15,3 +15,5 @@ Uicons by FLATICON - https://www.flaticon.com/uicons
 <a href="https://www.flaticon.com/free-icons/oscilloscope" title="oscilloscope icons">Oscilloscope icons created by Flat Icons - Flaticon</a>
 
 <a href="https://www.flaticon.com/free-icons/food-and-restaurant" title="food-and-restaurant icons">Food-and-restaurant icons created by Magnific - Flaticon</a>
+
+<a href="https://www.flaticon.com/free-icons/batch-processing" title="batch-processing icons">Batch-processing icons created by Magnific - Flaticon</a>

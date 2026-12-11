@@ -22,42 +22,22 @@ from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_recipe import Dabam2DSurfaceData, Operation, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
+from .._geometry import Dabam2DWindowGeometry
 
 
-class OWDabam2DSurfaceFileReader(OWWidget):
-    name = "Surface File Reader"
-    id = "barc_dabam2d_surface_file_reader"
-    description = "Read and adjust a single metrology height map"
-    icon = "icons/raw.png"
-    priority = 1
-    keywords = ["dabam2d", "metrology", "height", "surface"]
+METROLOGY_FILES = (
+    "Metrology Files (*.h5 *.hdf5 *.hdf *.dat *.datx *.xyz *.txt "
+    "*.opd *.opdx *.OPD *.OPDX);;All Files (*)"
+)
 
-    class Outputs:
-        surface_data = Output("Surface Data", OasysSurfaceData, default=True, auto_summary=False)
-        thickness_errors_data = Output("Thickness Errors Data", OasysThicknessErrorsData, auto_summary=False)
+
+class _SurfaceControls:
+    """Shared sidebar controls and map presentation for surface widgets."""
 
     CONTROL_AREA_WIDTH = 370
     NUMBER_WIDTH = 90
 
-    file_path = Setting("")
-    height_scale = Setting(1.0)
-    axes_scale = Setting(1.0)
-    fill_nans = Setting(False)
-    fill_radius = Setting(2)
-    subtract_minimum = Setting(False)
-    transpose = Setting(False)
-    flip_x = Setting(False)
-    flip_y = Setting(False)
-    rotate = Setting(False)
-    angle_deg = Setting(0.0)
-    output_path = Setting("")
-
-    def __init__(self):
-        super().__init__()
-        self._loaded_surface = None
-        self._adjusted_surface = None
-        self._slopes_ready = False
-
+    def _size_sidebar(self):
         self.controlArea.setMinimumWidth(self.CONTROL_AREA_WIDTH - 40)
         # Reserve space on the sidebar container too. Otherwise Qt can
         # clip the controls inside the scroll area when resizing the splitter.
@@ -68,16 +48,14 @@ class OWDabam2DSurfaceFileReader(OWWidget):
                 break
             sidebar = sidebar.parentWidget()
 
-        input_box = oasysgui.widgetBox(self.controlArea, "Input")
-        input_form = self._form(input_box)
-        input_form.addRow("File path", self._path_field("file_path", self._input_changed, self._select_input))
+    def _add_scaling_controls(self, form, callback):
         for setting, label in (("height_scale", "Height scaling"), ("axes_scale", "Coordinate scaling")):
             field = oasysgui.widgetBox(None, orientation="horizontal")
-            self._number(field, setting, None, float, self._scaling_changed)
+            self._number(field, setting, None, float, callback)
             gui.rubber(field)
-            input_form.addRow(label, field)
-        gui.button(input_box, self, "Load", callback=self.load_surface, autoDefault=False)
+            form.addRow(label, field)
 
+    def _add_adjustment_controls(self):
         adjustments = oasysgui.widgetBox(self.controlArea, "Basic Adjustments")
         fill_row = oasysgui.widgetBox(adjustments, orientation="horizontal")
         gui.checkBox(fill_row, self, "fill_nans", "Fill NaNs (radius in pixel)", callback=self._adjustments_changed)
@@ -98,33 +76,6 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         self._rotation_edit = self._number(
             rotation_row, "angle_deg", None, float, self._adjustments_changed,
         )
-
-        preview = oasysgui.widgetBox(self.controlArea, "Preview")
-        self._render_button = gui.button(preview, self, "Preview Surface", callback=self.render_surface, autoDefault=False)
-
-        output = oasysgui.widgetBox(self.controlArea, "Output")
-        self._form(output).addRow(
-            "File path", self._path_field("output_path", self._update_script, self._select_output)
-        )
-        self._save_button = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
-
-        self._summary = QLabel("No surface loaded", self.controlArea)
-        self._summary.setWordWrap(True)
-        self.controlArea.layout().addWidget(self._summary)
-        gui.rubber(self.controlArea)
-
-        self._tabs = oasysgui.tabWidget(self.mainArea)
-        self._image_tab, self._image = self._preview_tab("Image")
-        self._x_slope_tab, self._x_slope = self._preview_tab("X slope (dz/dx)")
-        self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
-        for plot in (self._x_slope, self._y_slope):
-            plot.getColorBarWidget().setVisible(True)
-
-        script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
-        self._script = PythonScript()
-        script_tab.layout().addWidget(self._script)
-        self._tabs.currentChanged.connect(self._update_slope_previews)
-        self._input_changed()
 
     def _preview_tab(self, label):
         tab = oasysgui.createTabPage(self._tabs, label)
@@ -155,13 +106,118 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         gui.button(row, self, "…", callback=browse, width=30, autoDefault=False)
         return row
 
+    def _operations(self):
+        """Return the enabled library calls in widget order."""
+        if self.fill_nans:
+            yield processing.fill_missing_heights, {"radius": self.fill_radius}
+        if self.subtract_minimum:
+            yield processing.subtract_minimum_height, {}
+        if self.transpose:
+            yield processing.transpose_surface, {}
+        if self.flip_x:
+            yield processing.flip_surface, {"axis": "x"}
+        if self.flip_y:
+            yield processing.flip_surface, {"axis": "y"}
+        if self.rotate:
+            yield processing.rotate_surface, {"angle_deg": self.angle_deg, "fill_value": 0.0}
+
+    @staticmethod
+    def _draw_map(plot, x, y, values, title, *, colormap=None):
+        # A silx image has a constant pitch on each axis. Keep the native
+        # scatter view for surfaces with nonuniform or singleton axes.
+        if _regular_image_axis(x) and _regular_image_axis(y):
+            dx = (x[-1] - x[0]) / (x.size - 1)
+            dy = (y[-1] - y[0]) / (y.size - 1)
+            plot.addImage(
+                values, origin=(x[0] - dx / 2, y[0] - dy / 2), scale=(dx, dy),
+                legend=title.split(" [", 1)[0], colormap=colormap,
+            )
+        else:
+            xx, yy = numpy.meshgrid(x, y, copy=False)
+            plot.addScatter(xx.ravel(), yy.ravel(), values.ravel(), legend=title.split(" [", 1)[0], colormap=colormap)
+        plot.setGraphXLabel("X [m]")
+        plot.setGraphYLabel("Y [m]")
+        plot.setGraphTitle(title)
+        plot.resetZoom()
+
+    def _show_error(self, error):
+        QMessageBox.critical(self, "DABAM2D", str(error))
+        if self.IS_DEVELOP:
+            raise error
+
+
+class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
+    name = "Surface File Reader"
+    id = "barc_dabam2d_surface_file_reader"
+    description = "Read and adjust a single metrology height map"
+    icon = "icons/raw.png"
+    priority = 1
+    keywords = ["dabam2d", "metrology", "height", "surface"]
+
+    class Outputs:
+        surface_data = Output("Surface Data", OasysSurfaceData, default=True, auto_summary=False)
+        thickness_errors_data = Output("Thickness Errors Data", OasysThicknessErrorsData, auto_summary=False)
+
+    file_path = Setting("")
+    height_scale = Setting(1.0)
+    axes_scale = Setting(1.0)
+    fill_nans = Setting(False)
+    fill_radius = Setting(2)
+    subtract_minimum = Setting(False)
+    transpose = Setting(False)
+    flip_x = Setting(False)
+    flip_y = Setting(False)
+    rotate = Setting(False)
+    angle_deg = Setting(0.0)
+    output_path = Setting("")
+
+    def __init__(self):
+        super().__init__()
+        self._loaded_surface = None
+        self._adjusted_surface = None
+        self._slopes_ready = False
+
+        self._size_sidebar()
+
+        input_box = oasysgui.widgetBox(self.controlArea, "Input")
+        input_form = self._form(input_box)
+        input_form.addRow("File path", self._path_field("file_path", self._input_changed, self._select_input))
+        self._add_scaling_controls(input_form, self._scaling_changed)
+        gui.button(input_box, self, "Load", callback=self.load_surface, autoDefault=False)
+
+        self._add_adjustment_controls()
+
+        preview = oasysgui.widgetBox(self.controlArea, "Preview")
+        self._render_button = gui.button(preview, self, "Preview Surface", callback=self.render_surface, autoDefault=False)
+
+        output = oasysgui.widgetBox(self.controlArea, "Output")
+        self._form(output).addRow(
+            "File path", self._path_field("output_path", self._update_script, self._select_output)
+        )
+        self._save_button = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
+
+        self._summary = QLabel("No surface loaded", self.controlArea)
+        self._summary.setWordWrap(True)
+        self.controlArea.layout().addWidget(self._summary)
+        gui.rubber(self.controlArea)
+
+        self._tabs = oasysgui.tabWidget(self.mainArea)
+        self._image_tab, self._image = self._preview_tab("Image")
+        self._x_slope_tab, self._x_slope = self._preview_tab("X slope (dz/dx)")
+        self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
+        for plot in (self._x_slope, self._y_slope):
+            plot.getColorBarWidget().setVisible(True)
+
+        script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
+        self._script = PythonScript()
+        script_tab.layout().addWidget(self._script)
+        self._tabs.currentChanged.connect(self._update_slope_previews)
+        self._input_changed()
+
     def _select_input(self):
         path = oasysgui.selectFileFromDialog(
             self, self.file_path, "Select Metrology File",
-            file_extension_filter=(
-                "Metrology Files (*.h5 *.hdf5 *.hdf *.dat *.datx *.xyz *.txt "
-                "*.opd *.opdx *.OPD *.OPDX);;All Files (*)"
-            ),
+            file_extension_filter=METROLOGY_FILES,
         )
         if path != self.file_path:
             self.file_path = path
@@ -210,21 +266,6 @@ class OWDabam2DSurfaceFileReader(OWWidget):
     def _set_preview_actions(self, enabled):
         self._render_button.setEnabled(enabled)
         self._save_button.setEnabled(enabled)
-
-    def _operations(self):
-        """Return the enabled library calls in widget order."""
-        if self.fill_nans:
-            yield processing.fill_missing_heights, {"radius": self.fill_radius}
-        if self.subtract_minimum:
-            yield processing.subtract_minimum_height, {}
-        if self.transpose:
-            yield processing.transpose_surface, {}
-        if self.flip_x:
-            yield processing.flip_surface, {"axis": "x"}
-        if self.flip_y:
-            yield processing.flip_surface, {"axis": "y"}
-        if self.rotate:
-            yield processing.rotate_surface, {"angle_deg": self.angle_deg, "fill_value": 0.0}
 
     def _update_script(self):
         if not self.file_path.strip():
@@ -328,25 +369,6 @@ class OWDabam2DSurfaceFileReader(OWWidget):
             self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
         self._slopes_ready = True
 
-    @staticmethod
-    def _draw_map(plot, x, y, values, title, *, colormap=None):
-        # A silx image has a constant pitch on each axis. Keep the native
-        # scatter view for surfaces with nonuniform or singleton axes.
-        if _regular_image_axis(x) and _regular_image_axis(y):
-            dx = (x[-1] - x[0]) / (x.size - 1)
-            dy = (y[-1] - y[0]) / (y.size - 1)
-            plot.addImage(
-                values, origin=(x[0] - dx / 2, y[0] - dy / 2), scale=(dx, dy),
-                legend=title.split(" [", 1)[0], colormap=colormap,
-            )
-        else:
-            xx, yy = numpy.meshgrid(x, y, copy=False)
-            plot.addScatter(xx.ravel(), yy.ravel(), values.ravel(), legend=title.split(" [", 1)[0], colormap=colormap)
-        plot.setGraphXLabel("X [m]")
-        plot.setGraphYLabel("Y [m]")
-        plot.setGraphTitle(title)
-        plot.resetZoom()
-
     def _select_output(self):
         start = self.output_path
         if not start.strip() and self.file_path.strip():
@@ -400,10 +422,6 @@ class OWDabam2DSurfaceFileReader(OWWidget):
         path = Path(self.output_path).expanduser()
         return path if path.suffix else path.with_suffix(".h5")
 
-    def _show_error(self, error):
-        QMessageBox.critical(self, "DABAM2D", str(error))
-        if self.IS_DEVELOP:
-            raise error
 
 
 def _three_sigma_limits(*maps):

@@ -20,9 +20,10 @@ from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_recipe import HeightCutData, Operation, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
+from .._geometry import Dabam2DWindowGeometry
 
 
-class OWDabam2DSlice(OWWidget):
+class OWDabam2DSlice(Dabam2DWindowGeometry, OWWidget):
     name = "Slice"
     id = "barc_dabam2d_slice"
     description = "Extract an interpolated 1D profile from a surface"

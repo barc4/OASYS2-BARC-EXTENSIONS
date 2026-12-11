@@ -28,10 +28,11 @@ from ...utils.surface_filtering import (
 from ...utils.surface_fitting import read_saved_surface
 from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics, height_statistics
+from .._geometry import Dabam2DWindowGeometry
 from .ow_surface_file_reader import OWDabam2DSurfaceFileReader, _three_sigma_limits
 
 
-class OWDabam2DSurfaceFiltering(OWWidget):
+class OWDabam2DSurfaceFiltering(Dabam2DWindowGeometry, OWWidget):
     name = "Surface Filtering"
     id = "barc_dabam2d_surface_filtering"
     description = "Analyze spatial frequencies and send a low-pass or high-pass surface"

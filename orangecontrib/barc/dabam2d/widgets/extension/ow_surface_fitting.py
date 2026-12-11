@@ -25,10 +25,11 @@ from orangecontrib.shadow4.util.python_script import PythonScript
 from ...utils.surface_fitting import fit_statistics, fit_surfaces, fitting_script, parse_modes, read_saved_surface
 from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
+from .._geometry import Dabam2DWindowGeometry
 from .ow_surface_file_reader import OWDabam2DSurfaceFileReader, _three_sigma_limits
 
 
-class OWDabam2DSurfaceFitting(OWWidget):
+class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
     name = "Surface Fitting"
     id = "barc_dabam2d_surface_fitting"
     description = "Fit a surface and send either the model or the residual"
