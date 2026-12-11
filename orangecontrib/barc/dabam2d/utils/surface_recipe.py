@@ -38,13 +38,7 @@ class SurfaceRecipe:
 
         lines.extend(("from dabam2d import io, processing, viz", ""))
         if self.legacy:
-            lines.extend((
-                "import h5py",
-                "",
-                f"with h5py.File({self.source_path!r}, 'r') as file:",
-                "    group = file['surface_file']",
-                "    surface = {key.lower(): group[key][()] for key in ('X', 'Y', 'Z')}",
-            ))
+            lines.append(f"surface = io.read_height_profile({self.source_path!r}, center=False)")
         else:
             lines.append(
                 f"surface = io.read_height_profile({self.source_path!r}, "
@@ -61,12 +55,28 @@ class SurfaceRecipe:
         return "\n".join(lines) + "\n"
 
 
+def profile_load_loop(paths, axes_scale, height_scale, operations, *, initialize):
+    """Generate a top-level loop that appends identically treated profiles."""
+    lines = ["paths = [", *(f"    {path!r}," for path in paths), "]", ""]
+    if initialize:
+        lines.append("profiles = []")
+    lines.extend((
+        "for path in paths:",
+        f"    surface = io.read_height_profile(path, axes_scale={axes_scale!r}, "
+        f"height_scale={height_scale!r})",
+        *(f"    {operation.script_line()}" for operation in operations),
+        "    profiles.append(surface)",
+    ))
+    return lines
+
+
 class Dabam2DSurfaceData(OasysSurfaceData):
     """OASYS-compatible surface with the widget operations that produced it."""
 
-    def __init__(self, *, recipe, **surface_data):
+    def __init__(self, *, recipe, meta=None, **surface_data):
         super().__init__(**surface_data)
         self.recipe = recipe
+        self.meta = meta
 
 
 @dataclass(frozen=True)
