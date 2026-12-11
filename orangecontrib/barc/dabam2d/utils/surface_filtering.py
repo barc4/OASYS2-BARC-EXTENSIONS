@@ -32,7 +32,8 @@ def filtering_script(source, arguments, selected, output, fill_nan):
     if source is None:
         return "# A standalone replay requires the upstream saved surface file.\n"
 
-    lines = [
+    lines = ["import numpy as np", ""] if fill_nan else []
+    lines.extend((
         "from dabam2d import io, processing, spectral, viz",
         "",
         f"profile = io.read_height_profile({str(source)!r}, axes_scale=1.0, height_scale=1.0)",
@@ -40,11 +41,11 @@ def filtering_script(source, arguments, selected, output, fill_nan):
         f"parameters = {arguments!r}",
         "lowpass = processing.filter_surface(profile, mode='lowpass', **parameters)",
         "highpass = processing.filter_surface(profile, mode='highpass', **parameters)",
+        "",
         f"surface = {selected}",
-    ]
+    ))
     if fill_nan:
-        lines.extend(["import numpy as np",
-                      "surface = {**surface, 'z': np.where(np.isnan(surface['z']), 0.0, surface['z'])}"])
+        lines.append("surface = {**surface, 'z': np.where(np.isnan(surface['z']), 0.0, surface['z'])}")
     if output is not None:
         lines.append(f"io.write_height_profile({str(output)!r}, surface, overwrite=True)")
     lines += [
@@ -59,6 +60,7 @@ def filtering_script(source, arguments, selected, output, fill_nan):
         "    _, axes = viz.plot_psd_curve(spectral.psd_radial(result), show_cumulative=True,",
         "                                 ax=axes, label=label, color=color)",
         "axes[0].legend()",
+        "",
         "viz.show()",
     ]
     return "\n".join(lines) + "\n"

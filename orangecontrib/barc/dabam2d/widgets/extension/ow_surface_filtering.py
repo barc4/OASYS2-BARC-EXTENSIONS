@@ -12,7 +12,6 @@ from orangewidget import gui
 from orangewidget.settings import Setting
 from orangewidget.widget import Input, Output
 from silx.gui.colors import Colormap
-from silx.gui.plot import Plot2D
 
 from dabam2d import io, spectral, viz
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
@@ -29,7 +28,7 @@ from ...utils.surface_fitting import read_saved_surface
 from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics, height_statistics
 from .._geometry import Dabam2DWindowGeometry
-from .ow_surface_file_reader import OWDabam2DSurfaceFileReader, _three_sigma_limits
+from .ow_surface_file_reader import OWDabam2DSurfaceFileReader, _SurfaceMap, _percentile_limits
 
 
 class OWDabam2DSurfaceFiltering(Dabam2DWindowGeometry, OWWidget):
@@ -50,13 +49,21 @@ class OWDabam2DSurfaceFiltering(Dabam2DWindowGeometry, OWWidget):
     CONTROL_AREA_WIDTH = OWDabam2DSurfaceFileReader.CONTROL_AREA_WIDTH
     METHODS = ("Gaussian", "Butterworth", "Ideal", "Erf")
 
+    settings_version = 3
+
+    @classmethod
+    def migrate_settings(cls, settings, version):
+        super().migrate_settings(settings, version)
+        if version < 3:
+            settings["savedWidgetGeometry"] = None
+
     method = Setting(0)
     period_x_um = Setting(100.0)
     separate_y = Setting(False)
     period_y_um = Setting(100.0)
     order = Setting(4)
     output_kind = Setting(0)
-    output_path = Setting("")
+    output_path = Setting("dabam2d_metrology_filtered.h5")
     fill_nan = Setting(False)
 
     def __init__(self):
@@ -146,11 +153,7 @@ class OWDabam2DSurfaceFiltering(Dabam2DWindowGeometry, OWWidget):
 
     def _add_map_tab(self, label):
         tab = oasysgui.createTabPage(self._tabs, label)
-        plot = Plot2D()
-        plot.setKeepDataAspectRatio(True)
-        plot.getMaskAction().setVisible(False)
-        plot.getRoiAction().setVisible(False)
-        plot.getColorBarWidget().setVisible(True)
+        plot = _SurfaceMap()
         tab.layout().addWidget(plot)
         return plot
 
@@ -242,11 +245,11 @@ class OWDabam2DSurfaceFiltering(Dabam2DWindowGeometry, OWWidget):
     @staticmethod
     def _draw_map(plot, surface, label):
         values = surface["z"] * 1e9
-        vmin, vmax = _three_sigma_limits(values)
+        vmin, vmax = _percentile_limits(values)
         plot.clear()
         OWDabam2DSurfaceFileReader._draw_map(
             plot, surface["x"] * 1e3, surface["y"] * 1e3, values, f"{label} [nm]",
-            colormap=Colormap(name="temperature", vmin=vmin, vmax=vmax),
+            colormap=Colormap(name="viridis", vmin=vmin, vmax=vmax),
         )
         plot.setGraphXLabel("X [mm]")
         plot.setGraphYLabel("Y [mm]")

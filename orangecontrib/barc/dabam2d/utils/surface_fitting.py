@@ -59,6 +59,7 @@ def fitting_script(source, function, arguments, selected, output, fill_nan):
     parameters = "".join(f", {key}={value!r}" for key, value in arguments.items())
     lines = [
         "import numpy as np",
+        "",
         "from dabam2d import fitting, io, viz",
         "",
         f"profile = io.read_height_profile({str(source)!r}, axes_scale=1.0, height_scale=1.0)",
@@ -66,14 +67,20 @@ def fitting_script(source, function, arguments, selected, output, fill_nan):
         f"fit = fitting.{function}(profile{parameters})",
         "residual_z = profile['z'] - np.where(np.isfinite(fit['z']), fit['z'], 0.0)",
         "residual = {**fit, 'z': residual_z}",
+        "",
         f"surface = {selected}",
     ]
     if fill_nan:
         lines.append("surface = {**surface, 'z': np.where(np.isnan(surface['z']), 0.0, surface['z'])}")
     if output is not None:
         lines.append(f"io.write_height_profile({str(output)!r}, surface, overwrite=True)")
-    lines += ["", 'for label, result in (("Profile", profile), ("Fit", fit), ("Residual", residual)):',
-              "    _, ax = viz.plot_height_profile(result)", "    ax.set_title(label)"]
+    lines.extend((
+        "",
+        'for label, result in (("Profile", profile), ("Fit", fit), ("Residual", residual)):',
+        "    _, ax = viz.plot_height_profile(result)",
+        "    ax.set_title(label)",
+        "",
+    ))
     if function == "fit_polynomial":
         lines.append("viz.plot_polynomial_coefficients(fit)")
     lines.append("viz.show()")

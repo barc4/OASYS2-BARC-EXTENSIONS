@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import numpy
-from AnyQt.QtCore import Qt
+from AnyQt.QtCore import Qt, QTimer
 from AnyQt.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QMessageBox, QScrollArea, QSplitter, QVBoxLayout
 from matplotlib.figure import Figure
 from orangewidget import gui
@@ -29,6 +29,33 @@ METROLOGY_FILES = (
     "Metrology Files (*.h5 *.hdf5 *.hdf *.dat *.datx *.xyz *.txt "
     "*.opd *.opdx *.OPD *.OPDX);;All Files (*)"
 )
+
+
+class _SurfaceMap(Plot2D):
+    """Fit each new map after the tab has its visible plot dimensions."""
+
+    def __init__(self):
+        super().__init__()
+        self._fit_pending = False
+        self.setKeepDataAspectRatio(True)
+        self.getMaskAction().setVisible(False)
+        self.getRoiAction().setVisible(False)
+        self.getColorBarWidget().setVisible(True)
+
+    def fit_map(self):
+        self._fit_pending = True
+        if self.isVisible():
+            QTimer.singleShot(0, self._fit_if_visible)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._fit_pending:
+            QTimer.singleShot(0, self._fit_if_visible)
+
+    def _fit_if_visible(self):
+        if self._fit_pending and self.isVisible():
+            self._fit_pending = False
+            self.resetZoom()
 
 
 class _SurfaceControls:
@@ -79,10 +106,7 @@ class _SurfaceControls:
 
     def _preview_tab(self, label):
         tab = oasysgui.createTabPage(self._tabs, label)
-        plot = Plot2D()
-        plot.setKeepDataAspectRatio(True)
-        plot.getMaskAction().setVisible(False)
-        plot.getRoiAction().setVisible(False)
+        plot = _SurfaceMap()
         tab.layout().addWidget(plot)
         return tab, plot
 
@@ -138,7 +162,24 @@ class _SurfaceControls:
         plot.setGraphXLabel("X [m]")
         plot.setGraphYLabel("Y [m]")
         plot.setGraphTitle(title)
-        plot.resetZoom()
+        plot.fit_map()
+
+    def _draw_slopes(self, surface):
+        try:
+            surface = processing.surface_gradients(surface)
+        except ValueError as error:
+            for plot in (self._x_slope, self._y_slope):
+                plot.setGraphTitle(str(error))
+            return
+
+        x_slope, y_slope = (surface[key] * 1e6 for key in ("dzdx", "dzdy"))
+        vmin, vmax = _percentile_limits(x_slope, y_slope)
+        for plot, values, title in (
+            (self._x_slope, x_slope, "X slope [µrad]"),
+            (self._y_slope, y_slope, "Y slope [µrad]"),
+        ):
+            colormap = Colormap(name="RdBu_r", vmin=vmin, vmax=vmax)
+            self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
 
     def _show_error(self, error):
         QMessageBox.critical(self, "DABAM2D", str(error))
@@ -169,7 +210,7 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
     flip_y = Setting(False)
     rotate = Setting(False)
     angle_deg = Setting(0.0)
-    output_path = Setting("")
+    output_path = Setting("dabam2d_metrology.h5")
 
     def __init__(self):
         super().__init__()
@@ -205,8 +246,6 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
         self._image_tab, self._image = self._preview_tab("Image")
         self._x_slope_tab, self._x_slope = self._preview_tab("X slope (dz/dx)")
         self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
-        for plot in (self._x_slope, self._y_slope):
-            plot.getColorBarWidget().setVisible(True)
 
         script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
@@ -250,10 +289,10 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
         try:
             surface = self._current_surface()
             height = surface["z"]
-            vmin, vmax = _three_sigma_limits(height)
+            vmin, vmax = _percentile_limits(height)
             self._draw_map(
                 self._image, surface["x"], surface["y"], height, "Height [m]",
-                colormap=Colormap(name="temperature", vmin=vmin, vmax=vmax),
+                colormap=Colormap(name="viridis", vmin=vmin, vmax=vmax),
             )
         except Exception as error:
             self._summary.setText("Preview unavailable")
@@ -335,10 +374,12 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
             axis = figure.add_subplot(projection="3d")
             canvas = FigureCanvas3D(fig=figure, ax=axis, show_legend=False, show_buttons=False)
             xx, yy = numpy.meshgrid(x, y, copy=False)
+            vmin, vmax = _percentile_limits(z)
+            colors = {"cmap": "viridis", "vmin": vmin, "vmax": vmax}
             if min(z.shape) > 1:
-                axis.plot_surface(xx, yy, z, cmap="autumn")
+                axis.plot_surface(xx, yy, z, **colors)
             else:
-                axis.scatter(xx.ravel(), yy.ravel(), z.ravel())
+                axis.scatter(xx.ravel(), yy.ravel(), z.ravel(), c=z.ravel(), **colors)
             axis.set(xlabel="X [m]", ylabel="Y [m]", zlabel="Height [m]")
             layout.addWidget(canvas)
             buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
@@ -352,21 +393,7 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
         if (self._slopes_ready or self._adjusted_surface is None
                 or self._tabs.currentWidget() not in (self._x_slope_tab, self._y_slope_tab)):
             return
-        try:
-            surface = processing.surface_gradients(self._adjusted_surface)
-        except ValueError as error:
-            for plot in (self._x_slope, self._y_slope):
-                plot.setGraphTitle(str(error))
-            return
-
-        x_slope, y_slope = (surface[key] * 1e6 for key in ("dzdx", "dzdy"))
-        vmin, vmax = _three_sigma_limits(x_slope, y_slope)
-        for plot, values, title in (
-            (self._x_slope, x_slope, "X slope [µrad]"),
-            (self._y_slope, y_slope, "Y slope [µrad]"),
-        ):
-            colormap = Colormap(name="RdBu_r", vmin=vmin, vmax=vmax)
-            self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
+        self._draw_slopes(self._adjusted_surface)
         self._slopes_ready = True
 
     def _select_output(self):
@@ -424,15 +451,12 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
 
 
 
-def _three_sigma_limits(*maps):
+def _percentile_limits(*maps):
     samples = numpy.concatenate([values[numpy.isfinite(values)] for values in maps])
     if not samples.size:
         return None, None
-    mean = samples.mean()
-    spread = 3 * samples.std()
-    if mean - spread == mean + spread:
-        return None, None
-    return mean - spread, mean + spread
+    lower, upper = numpy.percentile(samples, (1, 99))
+    return lower, upper
 
 
 def _regular_image_axis(axis):

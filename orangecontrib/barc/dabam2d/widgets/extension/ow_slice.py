@@ -1,8 +1,8 @@
 """Extract a line cut from an OASYS height map."""
 
+from dataclasses import replace
 from pathlib import Path
 
-import h5py
 import numpy
 from AnyQt.QtCore import Qt
 from AnyQt.QtWidgets import QFormLayout, QLabel, QScrollArea, QSplitter
@@ -11,7 +11,8 @@ from orangewidget.settings import Setting
 from orangewidget.widget import Input, Output
 from silx.gui.plot import Plot1D
 
-from dabam2d.processing import slice_surface
+from dabam2d import io
+from dabam2d.processing import slice_gradients, slice_surface, surface_gradients
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
 from oasys2.widget.util.widget_objects import OasysSurfaceData
@@ -85,6 +86,9 @@ class OWDabam2DSlice(Dabam2DWindowGeometry, OWWidget):
         profile_tab = oasysgui.createTabPage(tabs, "Profile")
         self._plot = Plot1D()
         profile_tab.layout().addWidget(self._plot)
+        slope_tab = oasysgui.createTabPage(tabs, "Slope")
+        self._slope_plot = Plot1D()
+        slope_tab.layout().addWidget(self._slope_plot)
         script_tab = oasysgui.createTabPage(tabs, "Python Script")
         self._script = PythonScript()
         script_tab.layout().addWidget(self._script)
@@ -107,24 +111,40 @@ class OWDabam2DSlice(Dabam2DWindowGeometry, OWWidget):
 
     def _update_cut(self):
         self._plot.clear()
+        self._slope_plot.clear()
         if self._surface is None:
             self._clear_cut("No surface connected" if self._recipe is None else "Surface data unavailable")
             return
 
         direction = ("h", "v")[self.direction]
         try:
-            cut = slice_surface(self._surface, direction, self.position)
-        except (TypeError, ValueError) as error:
-            self._clear_cut(str(error))
-            return
+            cut = slice_gradients(surface_gradients(self._surface), direction, self.position)
+            slope = cut.pop("slope") * 1e6
+        except (TypeError, ValueError) as slope_error:
+            try:
+                cut = slice_surface(self._surface, direction, self.position)
+            except (TypeError, ValueError) as error:
+                self._clear_cut(str(error))
+                return
+            self._slope_plot.setGraphTitle(str(slope_error))
+            slope = None
 
         position = cut["position"]
         axis_label, fixed_axis = ("X", "Y") if direction == "h" else ("Y", "X")
-        self._plot.addCurve(cut["axis"], cut["profile"], legend="Height")
-        self._plot.setGraphXLabel(f"{axis_label} [m]")
-        self._plot.setGraphYLabel("Height [m]")
-        self._plot.setGraphTitle(f"Cut at {fixed_axis} = {position:g} m")
-        self._plot.resetZoom()
+        axis = cut["axis"]
+        for plot, values, label, unit in (
+            (self._plot, cut["profile"], "Height", "m"),
+            (self._slope_plot, slope, "Slope", "µrad"),
+        ):
+            if values is None:
+                continue
+            plot.addCurve(axis, values, legend=label)
+            plot.setGraphXLabel(f"{axis_label} [m]")
+            plot.setGraphYLabel(f"{label} [{unit}]")
+            plot.setGraphTitle(f"Cut at {fixed_axis} = {position:g} m")
+            plot.resetZoom()
+            if axis.size > 1:
+                plot.setGraphXLimits(axis[0], axis[-1])
         profile = cut["profile"]
         self._status.setText(
             f"{profile.size} samples · {numpy.isnan(profile).sum()} NaNs\n{format_height_statistics(profile)}"
@@ -133,11 +153,13 @@ class OWDabam2DSlice(Dabam2DWindowGeometry, OWWidget):
         recipe = self._recipe.append(
             Operation("slice_surface", (("direction", direction), ("position", position)), result="cut")
         )
-        self._script.set_code(recipe.python_script())
+        self._script.set_code(replace(recipe, output_path=None).python_script())
         self.Outputs.dabam_profile.send(numpy.column_stack((cut["axis"], cut["profile"])))
         self.Outputs.height_cut.send(HeightCutData(cut=cut, recipe=recipe))
 
     def _clear_cut(self, message):
+        for plot in (self._plot, self._slope_plot):
+            plot.setGraphTitle("")
         self._status.setText(message)
         if self._recipe is not None and self._recipe.legacy and self._recipe.source_path is None:
             script = self._recipe.python_script()
@@ -152,10 +174,7 @@ def _legacy_surface(file_path):
     if file_path:
         path = Path(file_path).expanduser().absolute()
         try:
-            with h5py.File(path, "r") as file:
-                group = file["surface_file"]
-                surface = {key.lower(): group[key][()] for key in "XYZ"}
-            return str(path), surface
+            return str(path), io.read_height_profile(path, center=False)
         except (OSError, KeyError, TypeError, ValueError):
             pass
     return None, None

@@ -12,11 +12,12 @@ from dabam2d import io
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
 from oasys2.widget.widget import OWWidget
+from orangecontrib.shadow4.util.python_script import PythonScript
 
-from ...utils.surface_recipe import Dabam2DSurfaceData, Operation, SurfaceRecipe
+from ...utils.surface_recipe import Dabam2DSurfaceData, Operation, SurfaceRecipe, profile_load_loop
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
-from .ow_surface_file_reader import METROLOGY_FILES, _SurfaceControls, _three_sigma_limits
+from .ow_surface_file_reader import METROLOGY_FILES, _SurfaceControls, _percentile_limits
 
 
 class OWDabam2DBatchLoader(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
@@ -68,6 +69,12 @@ class OWDabam2DBatchLoader(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
         _, self._image = self._preview_tab("Image")
+        self._x_slope_tab, self._x_slope = self._preview_tab("X slope (dz/dx)")
+        self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
+        script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
+        self._script = PythonScript()
+        script_tab.layout().addWidget(self._script)
+        self._tabs.currentChanged.connect(self._update_slope_previews)
         self._refresh_files()
 
     def _select_files(self):
@@ -99,11 +106,25 @@ class OWDabam2DBatchLoader(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
         if self._batch:
             self._batch = []
             self.Outputs.surface_batch.send(None)
-        self._image.clear()
-        self._image.setGraphTitle("")
+        self._clear_previews()
+        self._update_script()
         count = len(self.file_paths)
         self._summary.setText(f"{count} files selected" if count else "No files selected")
         self.setStatusMessage("")
+
+    def _clear_previews(self):
+        self._slopes_ready = False
+        for plot in (self._image, self._x_slope, self._y_slope):
+            plot.clear()
+            plot.setGraphTitle("")
+
+    def _update_script(self):
+        paths = [str(Path(path).expanduser().absolute()) for path in self.file_paths]
+        operations = tuple(Operation(function.__name__, tuple(args.items())) for function, args in self._operations())
+        lines = ["from dabam2d import io, processing", ""]
+        lines.extend(profile_load_loop(paths, self.axes_scale, self.height_scale, operations, initialize=True))
+        lines.append("")
+        self._script.set_code("\n".join(lines))
 
     def load_batch(self):
         self._adjustments_changed()
@@ -137,15 +158,25 @@ class OWDabam2DBatchLoader(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
         if not 0 <= row < len(self._batch):
             return
         surface = self._batch[row]
-        self._image.clear()
-        vmin, vmax = _three_sigma_limits(surface.zz)
+        self._clear_previews()
+        vmin, vmax = _percentile_limits(surface.zz)
         self._draw_map(
             self._image, surface.xx, surface.yy, surface.zz, "Height [m]",
-            colormap=Colormap(name="temperature", vmin=vmin, vmax=vmax),
+            colormap=Colormap(name="viridis", vmin=vmin, vmax=vmax),
         )
         self._summary.setText(
             f"{surface.xx.size} × {surface.yy.size} samples\n{format_height_statistics(surface.zz)}"
         )
+        self._update_slope_previews()
+
+    def _update_slope_previews(self):
+        row = self._files.currentRow()
+        if (self._slopes_ready or not 0 <= row < len(self._batch)
+                or self._tabs.currentWidget() not in (self._x_slope_tab, self._y_slope_tab)):
+            return
+        surface = self._batch[row]
+        self._draw_slopes({"x": surface.xx, "y": surface.yy, "z": surface.zz})
+        self._slopes_ready = True
 
 
 add_widget_parameters_to_module(__name__)
