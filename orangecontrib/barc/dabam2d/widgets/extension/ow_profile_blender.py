@@ -13,12 +13,12 @@ from dabam2d import io
 from dabam2d.profiles import sum_profiles
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
-from oasys2.widget.util.widget_objects import OasysSurfaceData
+from oasys2.widget.util.widget_objects import OasysSurfaceData, OasysThicknessErrorsData
 from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_fitting import read_saved_surface
-from ...utils.surface_recipe import profile_load_loop
+from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe, profile_load_loop
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
 from .ow_surface_file_reader import _SurfaceControls, _regular_image_axis, _percentile_limits
@@ -41,6 +41,7 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
 
     class Outputs:
         surface_data = Output("Surface Data", OasysSurfaceData, default=True, auto_summary=False)
+        thickness_errors_data = Output("Thickness Errors Data", OasysThicknessErrorsData, auto_summary=False)
 
     file_paths = Setting([])
     range_mode = Setting(0)
@@ -321,9 +322,14 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
                     return
                 io.write_height_profile(destination, surface, overwrite=True)
 
-            self.Outputs.surface_data.send(OasysSurfaceData(
-                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=str(destination),
+            path = str(destination)
+            self.Outputs.surface_data.send(Dabam2DSurfaceData(
+                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=path,
+                meta=surface.get("meta"), recipe=SurfaceRecipe(source_path=path, legacy=True),
             ))
+            self.Outputs.thickness_errors_data.send(
+                OasysThicknessErrorsData(thickness_error_profile_data_files=[path]),
+            )
             self.setStatusMessage("Saved and sent")
         except (OSError, TypeError, ValueError) as error:
             self._show_error(error)
