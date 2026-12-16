@@ -1,6 +1,7 @@
 """Browse an official or local DABAM2D catalog and export a single profile."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,21 @@ OFFICIAL_CATALOG = (
     "https://huggingface.co/datasets/oasys-esrf-kit/dabam2d/resolve/main/catalog/"
     "dabam2d-summary.json"
 )
+
+
+def _build_date_label(catalog):
+    statistics = catalog.get("statistics")
+    stamp = statistics.get("build_date") if isinstance(statistics, dict) else None
+    unavailable = "Database build date unavailable"
+    if not isinstance(stamp, str):
+        return unavailable
+    try:
+        built = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return unavailable
+    if built.tzinfo is None:
+        return f"Database built {built:%Y-%m-%d}"
+    return f"Database built {built.astimezone(timezone.utc):%Y-%m-%d %H:%M:%S} UTC"
 
 
 class OWDabam2DCatalogBrowser(_SurfaceControls, Dabam2DWindowGeometry, OWWidget):
@@ -82,6 +98,9 @@ class OWDabam2DCatalogBrowser(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         self._form(output).addRow("File path", self._path_field("output_path", self._edited, self._choose_output))
         gui.checkBox(output, self, "fill_nan", "Replace NaNs with zero on export", callback=self._update_script)
         self._save = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
+        self._build_date = QLabel()
+        self._build_date.setWordWrap(True)
+        self.controlArea.layout().addWidget(self._build_date)
         gui.rubber(self.controlArea)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
@@ -168,6 +187,7 @@ class OWDabam2DCatalogBrowser(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
     def _source_changed(self):
         self._local_field.setEnabled(self.local)
         self._source = self._catalog = None
+        self._build_date.clear()
         self._filter_box.setEnabled(False)
         self._show_entries([])
         self._count.setText("Retrieve a database to browse profiles.")
@@ -209,6 +229,7 @@ class OWDabam2DCatalogBrowser(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
             if self._entry is None:
                 validate_entries(result["profiles"])
                 self._catalog = result
+                self._build_date.setText(_build_date_label(result))
                 self.reset_filters()
             else:
                 self._preview(result)
