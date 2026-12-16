@@ -181,6 +181,34 @@ class _SurfaceControls:
             colormap = Colormap(name="RdBu_r", vmin=vmin, vmax=vmax)
             self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
 
+    def render_surface(self):
+        try:
+            surface = self._current_surface()
+            x, y, z = (surface[key] for key in ("x", "y", "z"))
+            dialog = QDialog(self)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.setWindowTitle("Surface Preview")
+            dialog.resize(740, 580)
+            layout = QVBoxLayout(dialog)
+            figure = Figure(figsize=(7, 5), layout="constrained")
+            axis = figure.add_subplot(projection="3d")
+            canvas = FigureCanvas3D(fig=figure, ax=axis, show_legend=False, show_buttons=False)
+            xx, yy = numpy.meshgrid(x, y, copy=False)
+            vmin, vmax = _percentile_limits(z)
+            colors = {"cmap": "viridis", "vmin": vmin, "vmax": vmax}
+            if min(z.shape) > 1:
+                axis.plot_surface(xx, yy, z, **colors)
+            else:
+                axis.scatter(xx.ravel(), yy.ravel(), z.ravel(), c=z.ravel(), **colors)
+            axis.set(xlabel="X [m]", ylabel="Y [m]", zlabel="Height [m]")
+            layout.addWidget(canvas)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
+            buttons.rejected.connect(dialog.close)
+            layout.addWidget(buttons)
+            dialog.show()
+        except Exception as error:
+            self._show_error(error)
+
     def _show_error(self, error):
         QMessageBox.critical(self, "DABAM2D", str(error))
         if self.IS_DEVELOP:
@@ -360,34 +388,6 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
                 f"{nx} × {ny} samples · {numpy.isnan(z).sum()} NaNs\n{format_height_statistics(z)}"
             )
         return self._adjusted_surface
-
-    def render_surface(self):
-        try:
-            surface = self._current_surface()
-            x, y, z = (surface[key] for key in ("x", "y", "z"))
-            dialog = QDialog(self)
-            dialog.setAttribute(Qt.WA_DeleteOnClose)
-            dialog.setWindowTitle("Surface Preview")
-            dialog.resize(740, 580)
-            layout = QVBoxLayout(dialog)
-            figure = Figure(figsize=(7, 5), layout="constrained")
-            axis = figure.add_subplot(projection="3d")
-            canvas = FigureCanvas3D(fig=figure, ax=axis, show_legend=False, show_buttons=False)
-            xx, yy = numpy.meshgrid(x, y, copy=False)
-            vmin, vmax = _percentile_limits(z)
-            colors = {"cmap": "viridis", "vmin": vmin, "vmax": vmax}
-            if min(z.shape) > 1:
-                axis.plot_surface(xx, yy, z, **colors)
-            else:
-                axis.scatter(xx.ravel(), yy.ravel(), z.ravel(), c=z.ravel(), **colors)
-            axis.set(xlabel="X [m]", ylabel="Y [m]", zlabel="Height [m]")
-            layout.addWidget(canvas)
-            buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
-            buttons.rejected.connect(dialog.close)
-            layout.addWidget(buttons)
-            dialog.show()
-        except Exception as error:
-            self._show_error(error)
 
     def _update_slope_previews(self):
         if (self._slopes_ready or self._adjusted_surface is None
