@@ -77,6 +77,6 @@ def catalog_script(source, filters, entry, output, fill_nan=False):
                 lines[:0] = ["import numpy as np", ""]
                 lines.append('surface = {**profile, "z": np.where(np.isnan(profile["z"]), 0.0, profile["z"])}')
                 exported = "surface"
-            lines.append(f'io.write_height_profile({str(output)!r}, {exported}, dabam=profile["dabam"])')
+            lines.append(f'io.write_height_profile({str(output)!r}, {exported}, dabam=profile["dabam"], overwrite=True)')
         lines.extend(["", "viz.plot_height_profile(profile, aspect_ratio=True)", "viz.show()"])
     return "\n".join(lines) + "\n"
