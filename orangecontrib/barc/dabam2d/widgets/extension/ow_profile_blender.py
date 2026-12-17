@@ -3,24 +3,24 @@
 from itertools import groupby
 from pathlib import Path
 
-from AnyQt.QtWidgets import QFileDialog, QLabel, QListWidget, QMessageBox
+from AnyQt.QtWidgets import QFileDialog, QLabel, QListWidget
 from orangewidget import gui
 from orangewidget.settings import Setting
 from orangewidget.widget import Input, MultiInput, Output
 from silx.gui.colors import Colormap
 
-from dabam2d import io
 from dabam2d.profiles import sum_profiles
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
-from oasys2.widget.util.widget_objects import OasysSurfaceData
+from oasys2.widget.util.widget_objects import OasysSurfaceData, OasysThicknessErrorsData
 from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_fitting import read_saved_surface
-from ...utils.surface_recipe import profile_load_loop
+from ...utils.surface_recipe import metadata_script, profile_load_loop
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
+from .._surface_export import export_tabs, save_and_send
 from .ow_surface_file_reader import _SurfaceControls, _regular_image_axis, _percentile_limits
 
 
@@ -41,6 +41,7 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
 
     class Outputs:
         surface_data = Output("Surface Data", OasysSurfaceData, default=True, auto_summary=False)
+        thickness_errors_data = Output("Thickness Errors Data", OasysThicknessErrorsData, auto_summary=False)
 
     file_paths = Setting([])
     range_mode = Setting(0)
@@ -51,8 +52,9 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         self._batch = []
         self._surfaces = []
         self._size_sidebar()
+        self.tabs_control_area, settings, self._editor = export_tabs(self.controlArea)
 
-        input_box = oasysgui.widgetBox(self.controlArea, "Input")
+        input_box = oasysgui.widgetBox(settings, "Input")
         self._sources = QListWidget(input_box)
         self._sources.setMaximumHeight(150)
         self._sources.currentRowChanged.connect(self._source_selected)
@@ -61,20 +63,20 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         gui.button(buttons, self, "Add Files…", callback=self._select_files, autoDefault=False)
         self._remove = gui.button(buttons, self, "Remove File", callback=self._remove_file, autoDefault=False)
 
-        preview = oasysgui.widgetBox(self.controlArea, "Preview")
+        preview = oasysgui.widgetBox(settings, "Preview")
         gui.comboBox(
             preview, self, "range_mode", label="Range", orientation="horizontal",
             items=["Intersection", "Union"], callback=self._invalidate,
         )
         self._preview = gui.button(preview, self, "Preview Blend", callback=self.preview_blend, autoDefault=False)
 
-        output = oasysgui.widgetBox(self.controlArea, "Output")
+        output = oasysgui.widgetBox(settings, "Output")
         self._form(output).addRow("File path", self._path_field("output_path", self._output_changed, self._select_output))
         self._save = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
-        self._summary = QLabel(self.controlArea)
+        self._summary = QLabel(settings)
         self._summary.setWordWrap(True)
-        self.controlArea.layout().addWidget(self._summary)
-        gui.rubber(self.controlArea)
+        settings.layout().addWidget(self._summary)
+        gui.rubber(settings)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
         _, self._image = self._preview_tab("Image")
@@ -82,6 +84,7 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         self._y_slope_tab, self._y_slope = self._preview_tab("Y slope (dz/dy)")
         self._script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
+        self._editor.changed.connect(self._output_changed)
         self._script_tab.layout().addWidget(self._script)
         self._tabs.currentChanged.connect(self._update_current_tab)
         self._refresh_sources()
@@ -124,6 +127,8 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
             self._refresh_sources(row)
 
     def _refresh_sources(self, row=0):
+        self._editor.setEnabled(False)
+        self._editor.set_record(None)
         self._sources.clear()
         for path in self.file_paths:
             self._add_source(Path(path).name, path)
@@ -140,6 +145,7 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         self._source_selected(self._sources.currentRow())
         self._preview.setEnabled(bool(count))
         self._save.setEnabled(bool(count))
+        self._editor.setEnabled(bool(count))
         self._invalidate()
 
     def _add_source(self, label, path):
@@ -199,7 +205,14 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
             self._script.set_code("# Use Save and Send on each connected surface to generate the blend script.\n")
             return
 
+        try:
+            dabam = self._editor.record()
+        except ValueError as error:
+            self._script.set_code(f"# DABAM2D metadata — {error}\n")
+            return
         imports = ["from dabam2d import viz", "from dabam2d.profiles import sum_profiles"]
+        if dabam is not None:
+            imports.append("from dabam2d.metadata import DabamMetadata")
         lines = []
         if files:
             lines.append("profiles = []")
@@ -236,10 +249,11 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
                 ))
 
         lines.extend(("", f"blend = sum_profiles(profiles, domain={self._domain()!r})"))
+        lines.extend(metadata_script(dabam, target="blend"))
         if self.output_path.strip():
             if "from dabam2d import viz" in imports:
                 imports[imports.index("from dabam2d import viz")] = "from dabam2d import io, viz"
-            lines.extend(("", f"io.write_height_profile({str(self._output_file())!r}, blend, overwrite=True)"))
+            lines.extend(("", f"io.write_height_profile({str(self._output_file())!r}, blend, dabam=metadata, overwrite=True)"))
         lines.extend(("", "viz.plot_height_profile(blend, aspect_ratio=False)", "viz.show()", ""))
         self._script.set_code("\n".join([*imports, "", *lines]))
 
@@ -310,21 +324,7 @@ class OWDabam2DProfileBlender(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
             destination = self._output_file()
             self.output_path = str(destination)
             self._output_changed()
-            try:
-                io.write_height_profile(destination, surface)
-            except FileExistsError:
-                answer = QMessageBox.question(
-                    self, "Replace file?", f"Replace {destination}?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
-                    return
-                io.write_height_profile(destination, surface, overwrite=True)
-
-            self.Outputs.surface_data.send(OasysSurfaceData(
-                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=str(destination),
-            ))
-            self.setStatusMessage("Saved and sent")
+            save_and_send(self, destination, surface)
         except (OSError, TypeError, ValueError) as error:
             self._show_error(error)
 

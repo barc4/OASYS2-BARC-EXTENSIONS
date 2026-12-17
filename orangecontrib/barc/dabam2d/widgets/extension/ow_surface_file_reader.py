@@ -20,9 +20,10 @@ from oasys2.widget.util.widget_objects import OasysSurfaceData, OasysThicknessEr
 from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
-from ...utils.surface_recipe import Dabam2DSurfaceData, Operation, SurfaceRecipe
+from ...utils.surface_recipe import Operation, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
+from .._surface_export import export_tabs, save_and_send
 
 
 METROLOGY_FILES = (
@@ -82,8 +83,8 @@ class _SurfaceControls:
             gui.rubber(field)
             form.addRow(label, field)
 
-    def _add_adjustment_controls(self):
-        adjustments = oasysgui.widgetBox(self.controlArea, "Basic Adjustments")
+    def _add_adjustment_controls(self, parent=None):
+        adjustments = oasysgui.widgetBox(self.controlArea if parent is None else parent, "Basic Adjustments")
         fill_row = oasysgui.widgetBox(adjustments, orientation="horizontal")
         gui.checkBox(fill_row, self, "fill_nans", "Fill NaNs (radius in pixel)", callback=self._adjustments_changed)
         gui.rubber(fill_row)
@@ -181,6 +182,34 @@ class _SurfaceControls:
             colormap = Colormap(name="RdBu_r", vmin=vmin, vmax=vmax)
             self._draw_map(plot, surface["x"], surface["y"], values, title, colormap=colormap)
 
+    def render_surface(self):
+        try:
+            surface = self._current_surface()
+            x, y, z = (surface[key] for key in ("x", "y", "z"))
+            dialog = QDialog(self)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.setWindowTitle("Surface Preview")
+            dialog.resize(740, 580)
+            layout = QVBoxLayout(dialog)
+            figure = Figure(figsize=(7, 5), layout="constrained")
+            axis = figure.add_subplot(projection="3d")
+            canvas = FigureCanvas3D(fig=figure, ax=axis, show_legend=False, show_buttons=False)
+            xx, yy = numpy.meshgrid(x, y, copy=False)
+            vmin, vmax = _percentile_limits(z)
+            colors = {"cmap": "viridis", "vmin": vmin, "vmax": vmax}
+            if min(z.shape) > 1:
+                axis.plot_surface(xx, yy, z, **colors)
+            else:
+                axis.scatter(xx.ravel(), yy.ravel(), z.ravel(), c=z.ravel(), **colors)
+            axis.set(xlabel="X [m]", ylabel="Y [m]", zlabel="Height [m]")
+            layout.addWidget(canvas)
+            buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
+            buttons.rejected.connect(dialog.close)
+            layout.addWidget(buttons)
+            dialog.show()
+        except Exception as error:
+            self._show_error(error)
+
     def _show_error(self, error):
         QMessageBox.critical(self, "DABAM2D", str(error))
         if self.IS_DEVELOP:
@@ -220,27 +249,29 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
 
         self._size_sidebar()
 
-        input_box = oasysgui.widgetBox(self.controlArea, "Input")
+        self.tabs_control_area, settings, self._metadata = export_tabs(self.controlArea)
+
+        input_box = oasysgui.widgetBox(settings, "Input")
         input_form = self._form(input_box)
         input_form.addRow("File path", self._path_field("file_path", self._input_changed, self._select_input))
         self._add_scaling_controls(input_form, self._scaling_changed)
         gui.button(input_box, self, "Load", callback=self.load_surface, autoDefault=False)
 
-        self._add_adjustment_controls()
+        self._add_adjustment_controls(settings)
 
-        preview = oasysgui.widgetBox(self.controlArea, "Preview")
+        preview = oasysgui.widgetBox(settings, "Preview")
         self._render_button = gui.button(preview, self, "Preview Surface", callback=self.render_surface, autoDefault=False)
 
-        output = oasysgui.widgetBox(self.controlArea, "Output")
+        output = oasysgui.widgetBox(settings, "Output")
         self._form(output).addRow(
             "File path", self._path_field("output_path", self._update_script, self._select_output)
         )
         self._save_button = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
 
-        self._summary = QLabel("No surface loaded", self.controlArea)
+        self._summary = QLabel("No surface loaded", settings)
         self._summary.setWordWrap(True)
-        self.controlArea.layout().addWidget(self._summary)
-        gui.rubber(self.controlArea)
+        settings.layout().addWidget(self._summary)
+        gui.rubber(settings)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
         self._image_tab, self._image = self._preview_tab("Image")
@@ -250,6 +281,7 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
         script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
         script_tab.layout().addWidget(self._script)
+        self._metadata.changed.connect(self._update_script)
         self._tabs.currentChanged.connect(self._update_slope_previews)
         self._input_changed()
 
@@ -264,13 +296,15 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
 
     def _input_changed(self):
         self._loaded_surface = None
+        self._metadata.set_record(None)
+        self._metadata.setEnabled(False)
         self._adjustments_changed()
 
     def _scaling_changed(self):
         if self._loaded_surface is None:
             self._update_script()
         else:
-            self._load_surface()
+            self._load_surface(keep_edits=True)
 
     def _adjustments_changed(self):
         self._adjusted_surface = None
@@ -307,12 +341,17 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
         self._save_button.setEnabled(enabled)
 
     def _update_script(self):
-        if not self.file_path.strip():
-            self._script.set_code("# Select a metrology file to generate the script.\n")
+        if self._loaded_surface is None:
+            self._script.set_code("# Load a metrology file to generate the script.\n")
             return
 
         output = str(self._output_file().absolute()) if self.output_path.strip() else None
-        self._script.set_code(self._recipe(output).python_script())
+        try:
+            recipe = self._recipe(output)
+        except ValueError as error:
+            self._script.set_code(f"# DABAM2D metadata — {error}\n")
+            return
+        self._script.set_code(recipe.python_script())
 
     def _recipe(self, output_path):
         return SurfaceRecipe(
@@ -324,14 +363,16 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
                 for operation, arguments in self._operations()
             ),
             output_path=output_path,
+            dabam=self._metadata.record(),
         )
 
     def load_surface(self):
         self._tabs.setCurrentWidget(self._image_tab)
         self._load_surface()
 
-    def _load_surface(self):
-        self._input_changed()
+    def _load_surface(self, *, keep_edits=False):
+        if not keep_edits:
+            self._input_changed()
         try:
             if not self.file_path.strip():
                 raise ValueError("Select a metrology file first.")
@@ -341,8 +382,12 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
                 height_scale=self.height_scale,
             )
         except Exception as error:
+            self._input_changed()
             self._show_error(error)
         else:
+            if not keep_edits:
+                self._metadata.set_record(self._loaded_surface["dabam"])
+            self._metadata.setEnabled(True)
             self._adjustments_changed()
 
     def _current_surface(self):
@@ -360,34 +405,6 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
                 f"{nx} × {ny} samples · {numpy.isnan(z).sum()} NaNs\n{format_height_statistics(z)}"
             )
         return self._adjusted_surface
-
-    def render_surface(self):
-        try:
-            surface = self._current_surface()
-            x, y, z = (surface[key] for key in ("x", "y", "z"))
-            dialog = QDialog(self)
-            dialog.setAttribute(Qt.WA_DeleteOnClose)
-            dialog.setWindowTitle("Surface Preview")
-            dialog.resize(740, 580)
-            layout = QVBoxLayout(dialog)
-            figure = Figure(figsize=(7, 5), layout="constrained")
-            axis = figure.add_subplot(projection="3d")
-            canvas = FigureCanvas3D(fig=figure, ax=axis, show_legend=False, show_buttons=False)
-            xx, yy = numpy.meshgrid(x, y, copy=False)
-            vmin, vmax = _percentile_limits(z)
-            colors = {"cmap": "viridis", "vmin": vmin, "vmax": vmax}
-            if min(z.shape) > 1:
-                axis.plot_surface(xx, yy, z, **colors)
-            else:
-                axis.scatter(xx.ravel(), yy.ravel(), z.ravel(), c=z.ravel(), **colors)
-            axis.set(xlabel="X [m]", ylabel="Y [m]", zlabel="Height [m]")
-            layout.addWidget(canvas)
-            buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
-            buttons.rejected.connect(dialog.close)
-            layout.addWidget(buttons)
-            dialog.show()
-        except Exception as error:
-            self._show_error(error)
 
     def _update_slope_previews(self):
         if (self._slopes_ready or self._adjusted_surface is None
@@ -420,28 +437,9 @@ class OWDabam2DSurfaceFileReader(_SurfaceControls, Dabam2DWindowGeometry, OWWidg
 
             destination = self._output_file().absolute()
             self.output_path = str(destination)
-            self._update_script()
-            try:
-                io.write_height_profile(destination, surface)
-            except FileExistsError:
-                answer = QMessageBox.question(
-                    self, "Replace file?", f"Replace {destination}?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
-                    return
-                io.write_height_profile(destination, surface, overwrite=True)
-            path = str(destination)
-            self.Outputs.surface_data.send(
-                Dabam2DSurfaceData(
-                    xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=path,
-                    recipe=self._recipe(path),
-                )
-            )
-            self.Outputs.thickness_errors_data.send(
-                OasysThicknessErrorsData(thickness_error_profile_data_files=[path])
-            )
-            self.setStatusMessage("Saved and sent")
+            recipe = self._recipe(self.output_path)
+            self._script.set_code(recipe.python_script())
+            save_and_send(self, destination, surface, recipe=recipe)
         except Exception as error:
             self._show_error(error)
 
