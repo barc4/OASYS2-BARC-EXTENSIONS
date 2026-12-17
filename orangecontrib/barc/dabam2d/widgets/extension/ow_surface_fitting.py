@@ -13,7 +13,7 @@ from orangewidget.settings import Setting
 from orangewidget.widget import Input, Output
 from silx.gui.colors import Colormap
 
-from dabam2d import io, viz
+from dabam2d import viz
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
 from oasys2.widget.gui import Styles
@@ -22,9 +22,9 @@ from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.surface_fitting import fit_statistics, fit_surfaces, fitting_script, parse_modes, read_saved_surface
-from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
+from .._surface_export import export_tabs, input_metadata, save_and_send
 from .ow_surface_file_reader import OWDabam2DSurfaceFileReader, _SurfaceMap, _percentile_limits
 
 
@@ -68,19 +68,20 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
                 break
             sidebar = sidebar.parentWidget()
 
+        self.tabs_control_area, settings, self._editor = export_tabs(self.controlArea)
         button_box = oasysgui.widgetBox(
-            self.controlArea, "", addSpace=False, orientation="horizontal", width=390,
+            settings, "", addSpace=False, orientation="horizontal",
         )
         self._fit_button = gui.button(button_box, self, "Fit", callback=self.fit_surface)
         self._fit_button.setStyleSheet(Styles.button_blue)
 
-        input_box = oasysgui.widgetBox(self.controlArea, "Input")
+        input_box = oasysgui.widgetBox(settings, "Input")
         self._source_label = QLabel("No surface connected")
         self._source_label.setTextFormat(Qt.PlainText)
         self._source_label.setWordWrap(True)
         input_box.layout().addWidget(self._source_label)
 
-        controls = oasysgui.widgetBox(self.controlArea, "Fitting")
+        controls = oasysgui.widgetBox(settings, "Fitting")
         gui.comboBox(controls, self, "method", label="Method", items=list(self.METHODS),
                      orientation="horizontal", callback=self._settings_changed)
         self._direction_box = oasysgui.widgetBox(controls)
@@ -93,7 +94,7 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
         )
         mode_edit.setToolTip("15 fits modes 1–15. Use 1, 4, 6 for a list, or [6] for mode 6 alone.")
 
-        output = oasysgui.widgetBox(self.controlArea, "Output")
+        output = oasysgui.widgetBox(settings, "Output")
         gui.comboBox(output, self, "output_kind", label="Surface", items=["Fit", "Residual"],
                      orientation="horizontal", callback=self._update_script)
         path_row = oasysgui.widgetBox(None, orientation="horizontal")
@@ -107,8 +108,8 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
 
         self._summary = QLabel()
         self._summary.setWordWrap(True)
-        self.controlArea.layout().addWidget(self._summary)
-        gui.rubber(self.controlArea)
+        settings.layout().addWidget(self._summary)
+        gui.rubber(settings)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
         self._maps = [self._add_map_tab(label) for label in ("Profile", "Fit", "Residual")]
@@ -131,6 +132,8 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
 
         script_tab = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
+        self._editor.setEnabled(False)
+        self._editor.changed.connect(self._update_script)
         script_tab.layout().addWidget(self._script)
         self._settings_changed()
 
@@ -144,6 +147,8 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
     def set_surface_data(self, data):
         self._surface = None
         self._source_path = None
+        self._editor.setEnabled(False)
+        self._editor.set_record(None)
         self._maps[0].clear()
         self._maps[0].setGraphTitle("")
         self._source_label.setToolTip("")
@@ -159,7 +164,10 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
                         raise ValueError("The input contains neither arrays nor a saved surface path.")
                     surface = read_saved_surface(self._source_path)
                 surface["meta"] = getattr(data, "meta", None)
+                record = input_metadata(data, self._source_path)
                 self._draw_map(self._maps[0], surface, "Profile")
+                self._editor.set_record(record)
+                self._editor.setEnabled(True)
                 self._surface = surface
             except (OSError, KeyError, TypeError, ValueError) as error:
                 self._source_label.setText("Surface unavailable")
@@ -207,6 +215,7 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
     def _update_script(self):
         enabled = self._surface is not None
         try:
+            dabam = self._editor.record()
             function, arguments = self._parameters()
         except ValueError as error:
             self._summary.setText(str(error))
@@ -219,7 +228,7 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
             else:
                 self._script.set_code(fitting_script(
                     self._source_path, function, arguments, ("fit", "residual")[self.output_kind],
-                    output, self.fill_nan,
+                    output, self.fill_nan, dabam=dabam, center=False,
                 ))
         self._fit_button.setEnabled(enabled)
         self._save_button.setEnabled(enabled)
@@ -307,25 +316,8 @@ class OWDabam2DSurfaceFitting(Dabam2DWindowGeometry, OWWidget):
                 raise ValueError("Choose a different output path to preserve the upstream input.")
             if self.fill_nan:
                 surface = {**surface, "z": numpy.where(numpy.isnan(surface["z"]), 0.0, surface["z"])}
-            try:
-                io.write_height_profile(destination, surface)
-            except FileExistsError:
-                answer = QMessageBox.question(
-                    self, "Replace file?", f"Replace {destination}?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
-                    return
-                io.write_height_profile(destination, surface, overwrite=True)
-            path = str(destination)
-            self.Outputs.surface_data.send(Dabam2DSurfaceData(
-                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=path,
-                meta=surface.get("meta"), recipe=SurfaceRecipe(source_path=path, legacy=True),
-            ))
-            self.Outputs.thickness_errors_data.send(
-                OasysThicknessErrorsData(thickness_error_profile_data_files=[path]),
-            )
-            self.setStatusMessage("Saved and sent")
+            if not save_and_send(self, destination, surface):
+                return
             self._update_script()
         except (OSError, ValueError, TypeError, numpy.linalg.LinAlgError, RuntimeError) as error:
             QMessageBox.critical(self, "DABAM2D", str(error))

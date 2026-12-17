@@ -1,7 +1,8 @@
 """Runtime provenance for DABAM2D widget signals."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
+from dabam2d.metadata import DabamMetadata
 from oasys2.widget.util.widget_objects import OasysSurfaceData
 
 
@@ -24,6 +25,7 @@ class SurfaceRecipe:
     operations: tuple[Operation, ...] = ()
     output_path: str | None = None
     legacy: bool = False
+    dabam: DabamMetadata | None = None
 
     def append(self, operation):
         return replace(self, operations=(*self.operations, operation))
@@ -36,7 +38,10 @@ class SurfaceRecipe:
             lines.append("# A standalone replay requires a readable upstream HDF5 file.")
             return "\n".join(lines) + "\n"
 
-        lines.extend(("from dabam2d import io, processing, viz", ""))
+        lines.append("from dabam2d import io, processing, viz")
+        if self.dabam is not None:
+            lines.append("from dabam2d.metadata import DabamMetadata")
+        lines.append("")
         if self.legacy:
             lines.append(f"surface = io.read_height_profile({self.source_path!r}, center=False)")
         else:
@@ -46,13 +51,28 @@ class SurfaceRecipe:
             )
         lines.extend(operation.script_line() for operation in self.operations)
         lines.append("")
+        if self.output_path is not None or self.dabam is not None:
+            lines.extend(metadata_script(self.dabam))
         if self.output_path is not None:
-            lines.append(f"io.write_height_profile({self.output_path!r}, surface, overwrite=True)")
+            lines.append(f"io.write_height_profile({self.output_path!r}, surface, dabam=metadata, overwrite=True)")
         lines.append("viz.plot_height_profile(surface, aspect_ratio=False)")
         if self.operations and self.operations[-1].result == "cut":
             lines.append("viz.plot_height_cut(cut)")
         lines.append("viz.show()")
         return "\n".join(lines) + "\n"
+
+
+def metadata_script(record, *, target="surface"):
+    """Render the final contributor values, including explicitly cleared classes."""
+    assign = f'{target}["dabam"] = metadata'
+    if record is None:
+        return ["metadata = None", assign]
+    lines = ["metadata = DabamMetadata("]
+    for key, value in asdict(record).items():
+        if value is not None or key in ("OPTIC", "SURFACE_SHAPE"):
+            lines.append(f"    {key}={value!r},")
+    lines.extend([")", assign])
+    return lines
 
 
 def profile_load_loop(paths, axes_scale, height_scale, operations, *, initialize):
@@ -76,6 +96,7 @@ class Dabam2DSurfaceData(OasysSurfaceData):
     def __init__(self, *, recipe, meta=None, **surface_data):
         super().__init__(**surface_data)
         self.recipe = recipe
+        self.dabam = recipe.dabam
         self.meta = meta
 
 

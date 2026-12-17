@@ -9,7 +9,8 @@ class Dabam2DWindowGeometry:
     def __init__(self):
         super().__init__()
         available = self.screen().availableGeometry()
-        self.setMaximumSize(
+        self.setMaximumSize(1320, 720),
+        self.setMinimumSize(
             min(round(available.width() * 0.98), 1320),
             min(round(available.height() * 0.95), 720),
         )

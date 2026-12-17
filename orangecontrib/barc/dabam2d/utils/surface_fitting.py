@@ -7,6 +7,7 @@ import numpy
 
 from dabam2d import fitting
 
+from .surface_recipe import metadata_script
 from .surface_statistics import height_statistics
 
 
@@ -52,7 +53,7 @@ def fit_statistics(profile, fit, residual):
     return count, int(finite.sum()), rows
 
 
-def fitting_script(source, function, arguments, selected, output, fill_nan):
+def fitting_script(source, function, arguments, selected, output, fill_nan, *, dabam=None, center=True):
     if source is None:
         return "# A standalone replay requires the upstream saved surface file.\n"
 
@@ -61,8 +62,9 @@ def fitting_script(source, function, arguments, selected, output, fill_nan):
         "import numpy as np",
         "",
         "from dabam2d import fitting, io, viz",
+        "from dabam2d.metadata import DabamMetadata",
         "",
-        f"profile = io.read_height_profile({str(source)!r}, axes_scale=1.0, height_scale=1.0)",
+        f"profile = io.read_height_profile({str(source)!r}, axes_scale=1.0, height_scale=1.0, center={center!r})",
         "",
         f"fit = fitting.{function}(profile{parameters})",
         "residual_z = profile['z'] - np.where(np.isfinite(fit['z']), fit['z'], 0.0)",
@@ -72,12 +74,13 @@ def fitting_script(source, function, arguments, selected, output, fill_nan):
     ]
     if fill_nan:
         lines.append("surface = {**surface, 'z': np.where(np.isnan(surface['z']), 0.0, surface['z'])}")
+    lines.extend(metadata_script(dabam))
     if output is not None:
-        lines.append(f"io.write_height_profile({str(output)!r}, surface, overwrite=True)")
+        lines.append(f"io.write_height_profile({str(output)!r}, surface, dabam=metadata, overwrite=True)")
     lines.extend((
         "",
         'for label, result in (("Profile", profile), ("Fit", fit), ("Residual", residual)):',
-        "    _, ax = viz.plot_height_profile(result)",
+        "    _, ax = viz.plot_height_profile(result, aspect_ratio=True)",
         "    ax.set_title(label)",
         "",
     ))

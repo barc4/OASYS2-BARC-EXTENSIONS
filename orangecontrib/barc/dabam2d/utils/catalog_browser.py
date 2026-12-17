@@ -11,8 +11,8 @@ def validate_entries(entries):
         if type(identifier) not in (str, int) or identifier == "" or identifier in ids:
             raise ValueError("Catalog entries require unique IDs.")
         ids.add(identifier)
-        if not isinstance(entry.get("OPTIC"), str) or not isinstance(entry.get("path"), str):
-            raise ValueError(f"{identifier} requires an optic and a profile path.")
+        if not isinstance(entry.get("OPTIC"), (str, type(None))) or not isinstance(entry.get("path"), str):
+            raise ValueError(f"{identifier} has an invalid optic or profile path.")
         values = [entry.get(key) for key in ("RM", "RS", "WIDTH", "LENGTH")]
         for key in ("HEIGHT", "SLOPE_X", "SLOPE_Y"):
             stats = entry.get(key)
@@ -35,7 +35,7 @@ def metadata_text(entry):
             lines.append(f"{label + ':':<20}{'—' if value is None else value}")
 
     fields([
-        ("Optic", "OPTIC"), ("Surface shape", "SURFACE_SHAPE"),
+        ("Optic", "OPTIC"), ("Surface shape", "SURFACE_SHAPE"), ("Data origin", "DATA_ORIGIN"),
         ("Substrate", "SUBSTRATE"), ("Coating", "COATING"),
         ("RM [m]", "RM"), ("RS [m]", "RS"), ("Thickness [m]", "THICK"),
         ("Focus direction", "FOCUS_DIR"), ("Width [m]", "WIDTH"), ("Length [m]", "LENGTH"),
@@ -78,5 +78,5 @@ def catalog_script(source, filters, entry, output, fill_nan=False):
                 lines.append('surface = {**profile, "z": np.where(np.isnan(profile["z"]), 0.0, profile["z"])}')
                 exported = "surface"
             lines.append(f'io.write_height_profile({str(output)!r}, {exported}, dabam=profile["dabam"])')
-        lines.extend(["", "viz.plot_height_profile(profile, aspect_ratio=False)", "viz.show()"])
+        lines.extend(["", "viz.plot_height_profile(profile, aspect_ratio=True)", "viz.show()"])
     return "\n".join(lines) + "\n"

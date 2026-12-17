@@ -23,3 +23,5 @@ Uicons by FLATICON - https://www.flaticon.com/uicons
 <a href="https://www.flaticon.com/free-icons/function" title="function icons">Function icons created by Magnific - Flaticon</a>
 
 <a href="https://www.flaticon.com/free-icons/sound-setting" title="sound setting icons">Sound setting icons created by Upnow Graphic - Flaticon</a>
+
+<a href="https://www.flaticon.com/free-icons/process" title="process icons">Process icons created by Prosymbols - Flaticon</a>

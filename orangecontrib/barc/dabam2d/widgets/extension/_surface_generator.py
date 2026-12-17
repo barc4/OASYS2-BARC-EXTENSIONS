@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import numpy as np
-from AnyQt.QtWidgets import QFileDialog, QLabel, QMessageBox
+from AnyQt.QtWidgets import QFileDialog, QLabel
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from orangewidget import gui
@@ -11,16 +11,16 @@ from orangewidget.settings import Setting
 from orangewidget.widget import Output
 from silx.gui.colors import Colormap
 
-from dabam2d import io
 from oasys2.widget import gui as oasysgui
 from oasys2.widget.gui import Styles
 from oasys2.widget.util.widget_objects import OasysSurfaceData, OasysThicknessErrorsData
 from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
-from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
+from ...utils.surface_recipe import metadata_script
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
+from .._surface_export import export_tabs, save_and_send
 from .ow_surface_file_reader import _SurfaceControls, _percentile_limits
 
 
@@ -38,28 +38,29 @@ class SurfaceGenerator(_SurfaceControls, Dabam2DWindowGeometry, OWWidget, opencl
         super().__init__()
         self._surface = None
         self._size_sidebar()
-        row = oasysgui.widgetBox(self.controlArea, "", addSpace=False, orientation="horizontal", width=390)
+        self.tabs_control_area, settings, self._editor = export_tabs(self.controlArea)
+        row = oasysgui.widgetBox(settings, "", addSpace=False, orientation="horizontal")
         self._generate_button = gui.button(row, self, "Generate", callback=self.generate)
         self._generate_button.setStyleSheet(Styles.button_blue)
 
-        grid = oasysgui.widgetBox(self.controlArea, "Surface Grid")
+        grid = oasysgui.widgetBox(settings, "Surface Grid")
         self._number(grid, "size_x_mm", "Horizontal size [mm]", float, self._changed)
         self._number(grid, "size_y_mm", "Vertical size [mm]", float, self._changed)
         self._number(grid, "pixel_um", "Pixel size [µm]", float, self._changed)
         self._grid_label = QLabel()
         grid.layout().addWidget(self._grid_label)
-        self._add_parameters(oasysgui.widgetBox(self.controlArea, self.name))
+        self._add_parameters(oasysgui.widgetBox(settings, self.name))
 
-        preview = oasysgui.widgetBox(self.controlArea, "Preview")
+        preview = oasysgui.widgetBox(settings, "Preview")
         self._preview_button = gui.button(preview, self, "Preview Surface", callback=self.render_surface,
                                           autoDefault=False)
         self._summary = QLabel()
         self._summary.setWordWrap(True)
-        preview.layout().addWidget(self._summary)
-        output = oasysgui.widgetBox(self.controlArea, "Output")
+        output = oasysgui.widgetBox(settings, "Output")
         self._form(output).addRow("File path", self._path_field("output_path", self._update_script, self._select_output))
         self._save_button = gui.button(output, self, "Save and Send", callback=self.save_surface, autoDefault=False)
-        gui.rubber(self.controlArea)
+        settings.layout().addWidget(self._summary)
+        gui.rubber(settings)
 
         self._tabs = oasysgui.tabWidget(self.mainArea)
         _, self._image = self._preview_tab("Image")
@@ -71,6 +72,7 @@ class SurfaceGenerator(_SurfaceControls, Dabam2DWindowGeometry, OWWidget, opencl
         detail.layout().addWidget(self._canvas)
         script = oasysgui.createTabPage(self._tabs, "Python Script")
         self._script = PythonScript()
+        self._editor.changed.connect(self._update_script)
         script.layout().addWidget(self._script)
         self._changed()
 
@@ -133,10 +135,18 @@ class SurfaceGenerator(_SurfaceControls, Dabam2DWindowGeometry, OWWidget, opencl
         if self._surface is None:
             self._script.set_code("# Click Generate to create a reproducible script.")
             return
+        try:
+            dabam = self._editor.record()
+        except ValueError as error:
+            self._script.set_code(f"# DABAM2D metadata — {error}\n")
+            return
         lines = list(self._lines)
+        if dabam is not None:
+            lines.insert(lines.index(""), "from dabam2d.metadata import DabamMetadata")
+        lines.extend(metadata_script(dabam))
         path = self._output_file()
         if path:
-            lines.extend(["", f"io.write_height_profile({str(path)!r}, surface, overwrite=True)"])
+            lines.extend(["", f"io.write_height_profile({str(path)!r}, surface, dabam=metadata, overwrite=True)"])
         lines.extend(["", "viz.plot_height_profile(surface, aspect_ratio=False)", self.detail_script, "viz.show()"])
         self._script.set_code("\n".join(lines) + "\n")
 
@@ -158,25 +168,8 @@ class SurfaceGenerator(_SurfaceControls, Dabam2DWindowGeometry, OWWidget, opencl
             destination = self._output_file()
             if destination is None:
                 return
-            try:
-                io.write_height_profile(destination, surface)
-            except FileExistsError:
-                answer = QMessageBox.question(
-                    self, "Replace file?", f"Replace {destination}?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
-                    return
-                io.write_height_profile(destination, surface, overwrite=True)
-            path = str(destination)
-            self.Outputs.surface_data.send(Dabam2DSurfaceData(
-                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=path,
-                meta=surface["meta"], recipe=SurfaceRecipe(source_path=path, legacy=True),
-            ))
-            self.Outputs.thickness_errors_data.send(
-                OasysThicknessErrorsData(thickness_error_profile_data_files=[path]),
-            )
-            self.setStatusMessage("Saved and sent")
+            if not save_and_send(self, destination, surface):
+                return
             self._update_script()
         except Exception as error:
             self._show_error(error)

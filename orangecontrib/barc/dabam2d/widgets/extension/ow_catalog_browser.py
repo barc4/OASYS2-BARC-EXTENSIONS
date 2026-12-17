@@ -9,7 +9,7 @@ from AnyQt.QtCore import Qt
 from AnyQt.QtGui import QFontDatabase, QFontMetrics
 from AnyQt.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QLabel,
-    QLineEdit, QMessageBox, QRadioButton, QTableWidget, QTableWidgetItem, QPlainTextEdit,
+    QLineEdit, QRadioButton, QTableWidget, QTableWidgetItem, QPlainTextEdit,
 )
 from orangewidget import gui
 from orangewidget.settings import Setting
@@ -17,7 +17,7 @@ from orangewidget.utils.concurrent import FutureWatcher
 from orangewidget.widget import Output
 from silx.gui.colors import Colormap
 
-from dabam2d import io, metadata
+from dabam2d import metadata
 from dabam2d.catalog import filter_catalog, load_catalog, load_profile
 from oasys2.canvas.util.canvas_util import add_widget_parameters_to_module
 from oasys2.widget import gui as oasysgui
@@ -26,9 +26,10 @@ from oasys2.widget.widget import OWWidget
 from orangecontrib.shadow4.util.python_script import PythonScript
 
 from ...utils.catalog_browser import catalog_script, metadata_text, validate_entries
-from ...utils.surface_recipe import Dabam2DSurfaceData, SurfaceRecipe
+from ...utils.surface_recipe import SurfaceRecipe
 from ...utils.surface_statistics import format_height_statistics
 from .._geometry import Dabam2DWindowGeometry
+from .._surface_export import save_and_send
 from .ow_surface_file_reader import _SurfaceControls, _percentile_limits
 
 
@@ -378,24 +379,10 @@ class OWDabam2DCatalogBrowser(_SurfaceControls, Dabam2DWindowGeometry, OWWidget)
         if self.fill_nan:
             surface = {**surface, "z": np.where(np.isnan(surface["z"]), 0.0, surface["z"])}
         try:
-            try:
-                io.write_height_profile(destination, surface, dabam=surface["dabam"])
-            except FileExistsError:
-                answer = QMessageBox.question(self, "Replace file?", f"Replace {destination}?",
-                                              QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if answer != QMessageBox.Yes:
-                    return
-                io.write_height_profile(destination, surface, dabam=surface["dabam"], overwrite=True)
-            path = str(destination)
-            self.output_path = path
-            self.Outputs.surface_data.send(Dabam2DSurfaceData(
-                xx=surface["x"], yy=surface["y"], zz=surface["z"], surface_data_file=path,
-                recipe=SurfaceRecipe(source_path=path, legacy=True),
-            ))
-            self.Outputs.thickness_errors_data.send(
-                OasysThicknessErrorsData(thickness_error_profile_data_files=[path])
-            )
-            self.setStatusMessage("Saved and sent")
+            recipe = SurfaceRecipe(source_path=str(destination), legacy=True, dabam=surface["dabam"])
+            if not save_and_send(self, destination, surface, recipe=recipe):
+                return
+            self.output_path = str(destination)
             self._update_script()
         except (OSError, ValueError, TypeError) as error:
             self._show_error(error)
